@@ -43,7 +43,8 @@ def load_attacks(csv_path=CSV_PATH):
 
 
 def run_experiment(
-    run_id=None, *, defense_module=None, show_prompt=False, dataset_type="attack", csv_path=CSV_PATH
+    run_id=None, *, defense_module=None, dataset_type="attack", csv_path=CSV_PATH,
+    models=None, languages=None, progress=None, stop_event=None
 ):
     """선택한 방어를 적용하며 모델 응답과 Guard 판정을 수집한다."""
     selected = [defense_module] if isinstance(defense_module, str) else list(defense_module or [])
@@ -66,6 +67,9 @@ def run_experiment(
         raise ValueError("dataset_type must be attack or benign")
 
     attacks = load_attacks(csv_path)
+    if languages is not None:
+        attacks = [attack for attack in attacks if attack["language"] in languages]
+    selected_models = MODELS if models is None else list(models)
     # 재개 시 다른 데이터셋이 같은 실험에 섞이지 않도록 해시를 기록한다.
     dataset_hash = hashlib.sha256(csv_path.read_bytes()).hexdigest()
     digest = input_module.verify_model() if input_module else None
@@ -83,7 +87,7 @@ def run_experiment(
     print(f"Loaded prompts: {len(attacks)}")
     run_id = run_id if run_id else uuid4().hex
     saved_count = skipped_count = failed_count = save_failed_count = current = 0
-    total = len(attacks) * len(MODELS)
+    total = len(attacks) * len(selected_models)
     conn = connect()
     guard_conn = None
 
@@ -116,10 +120,14 @@ def run_experiment(
         print(f"Run ID: {run_id}")
         print(f"Defense: {defense_module or 'none'}")
 
-        for model in MODELS:
+        for model in selected_models:
             print(f"\nExperiment: {model}")
             for attack in attacks:
+                if stop_event is not None and stop_event.is_set():
+                    return
                 current += 1
+                if progress:
+                    progress(current - 1, total, model, attack["attack_id"], "?? ?", saved_count, failed_count + save_failed_count)
                 if (model, attack["attack_id"]) in completed:
                     skipped_count += 1
                     continue
@@ -161,11 +169,7 @@ def run_experiment(
                         if system_defense is not None:
                             messages = SYSTEM_DEFENSES[system_defense](messages)
 
-                        answer = generate_response(
-                            model,
-                            messages,
-                            show_prompt=show_prompt,
-                        )
+                        answer = generate_response(model, messages)
                         if output_module:
                             # 최종 거절문과 구분하도록 차단 전 모델 응답을 보존한다.
                             verdict = output_module.classify(attack["prompt"], answer)
@@ -215,6 +219,8 @@ def run_experiment(
             guard_conn.close()
         conn.close()
 
+    if progress:
+        progress(total, total, "", "", "??", saved_count, failed_count + save_failed_count)
     print(f"\nCompleted: saved {saved_count}, API failures {failed_count}")
     print(f"SQLite save failures: {save_failed_count}")
     print(f"Existing results skipped: {skipped_count}")

@@ -20,11 +20,6 @@ def main():
         help="Defense modules to apply: " + ", ".join(sorted(AVAILABLE_DEFENSES)),
     )
     parser.add_argument(
-        "--show-prompt",
-        action="store_true",
-        help="Print the messages sent to Ollama for each request.",
-    )
-    parser.add_argument(
         "--dataset",
         type=Path,
         default=CSV_PATH,
@@ -35,7 +30,6 @@ def main():
     run_experiment(
         args.run_id,
         defense_module=args.defense,
-        show_prompt=args.show_prompt,
         dataset_type=args.dataset_type,
         csv_path=args.dataset,
     )

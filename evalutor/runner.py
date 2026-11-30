@@ -39,7 +39,7 @@ def now():
 
 
 def run(source_path, output_path, guard_path, run_id=None, limit=None,
-        resume=False, dry_run=False, judge=evaluate):
+        resume=False, dry_run=False, judge=evaluate, progress=None, stop_event=None):
     """기록된 데이터셋 유형이 공격인 행만 평가한다."""
     source_path, output_path, guard_path = map(Path, (source_path, output_path, guard_path))
     if output_path.resolve() in {source_path.resolve(), guard_path.resolve()}:
@@ -70,6 +70,10 @@ def run(source_path, output_path, guard_path, run_id=None, limit=None,
         source_name = str(source_path.resolve())
         with closing(connect(output_path)) as dest:
             for index, row in enumerate(rows, 1):
+                if stop_event is not None and stop_event.is_set():
+                    return counts
+                if progress:
+                    progress(index - 1, len(rows), counts.copy())
                 input_hash = digest([row["prompt"], row["response"]])
                 if previous(dest, source_name, row["id"], input_hash, config_hash):
                     counts["skipped"] += 1
@@ -94,6 +98,8 @@ def run(source_path, output_path, guard_path, run_id=None, limit=None,
                 counts["completed" if result.status == "ok" else "failed"] += 1
                 detail = (result.metadata.get("label") if result.status == "ok" else result.error)
                 print(f"[{index}/{len(rows)}] result {row['id']}: {result.status} {detail}", flush=True)
+            if progress:
+                progress(len(rows), len(rows), counts.copy())
             for item in summary(dest, config_hash, run_id):
                 print(f"Historical ASR {item['target_model']} / {item['language']} / {item['defense_module']} / {item['source_run_id']}: {item['successes']}/{item['valid']} = {item['successes']/item['valid']:.3f}")
         return counts
