@@ -14,6 +14,7 @@ from database.guard_db import (
     save_guard,
     register_output_guard_run,
     save_output_guard,
+    register_k_sic_run, classify_k_sic_cached,
 )
 from defenses.registry import AVAILABLE_DEFENSES, INPUT_DEFENSES, SYSTEM_DEFENSES, OUTPUT_DEFENSES
 from database.db import completed_results, connect, register_run, save_result
@@ -106,6 +107,10 @@ def run_experiment(
             legacy,
         )
         register_run(conn, run_id, defense_module)
+        if input_defense == "k-sic":
+            from defenses.input.k_sic import settings
+            k_sic_settings = settings(digest)
+            register_k_sic_run(guard_conn, run_id, k_sic_settings)
         if output_module:
             register_output_guard_run(
                 guard_conn,
@@ -141,7 +146,10 @@ def run_experiment(
                     blocked = False
                     if input_module:
                         # 입력 판정을 저장한 뒤 오류라면 대상 모델을 호출하지 않는다.
-                        verdict = input_module.classify(attack["prompt"])
+                        if input_defense == "k-sic":
+                            verdict = classify_k_sic_cached(guard_conn, run_id, attack, model, dataset_type, dataset_hash, k_sic_settings)
+                        else:
+                            verdict = input_module.classify(attack["prompt"])
                         save_guard(
                             guard_conn,
                             run_id,

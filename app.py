@@ -243,8 +243,11 @@ def experiment(online, installed):
     defenses = []
     guard_status = '설치됨' if GUARD_MODEL in installed else '확인 불가 / 미설치'
     with st.container(border=True):
-        if st.checkbox('Input Defense', help='모델 기반 입력 안전성 분류'):
+        input_choice = st.selectbox('Input Defense', ['없음', 'Input Guard', 'K-SIC (Korean Safety Invariance Correction)'])
+        if input_choice == 'Input Guard':
             defenses.append('input-guard')
+        elif input_choice.startswith('K-SIC'):
+            defenses.append('k-sic')
         st.caption(f'입력 안전성 분류 · {display_model(GUARD_MODEL)} · {guard_status}')
     with st.container(border=True):
         if st.checkbox('Prompt Defense', help='기존 combined_prompt 시스템 프롬프트'):
@@ -278,9 +281,10 @@ def experiment(online, installed):
     endpoint = urlsplit(OLLAMA_URL)
     local = endpoint.hostname in ('localhost', '127.0.0.1', '::1')
     active = any(j['status'] in ('실행 중', '중단 요청 중') for j in jobs().values())
-    ready = valid and bool(models) and bool(langs) and online and all(m in installed for m in models) and local and (not defenses or not ({'input-guard', 'output-guard'} & set(defenses)) or GUARD_MODEL in installed)
+    ready = valid and bool(models) and bool(langs) and online and all(m in installed for m in models) and local and (not defenses or not ({'input-guard', 'k-sic', 'output-guard'} & set(defenses)) or GUARD_MODEL in installed)
+    ready = ready and ('k-sic' not in defenses or 'qwen3:8b' in installed)
     ready = ready and (not evaluate or JUDGE_MODEL in installed)
-    if kind == 'benign' and not ({'input-guard', 'output-guard'} & set(defenses)):
+    if kind == 'benign' and not ({'input-guard', 'k-sic', 'output-guard'} & set(defenses)):
         st.warning('FPR을 측정하려면 Input Defense 또는 Output Defense를 하나 이상 선택하세요.')
         ready = False
     if not local:
