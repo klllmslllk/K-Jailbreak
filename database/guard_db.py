@@ -38,6 +38,9 @@ def connect_guard(path=None):
         raise
     conn.executescript(
         '''
+    CREATE TABLE IF NOT EXISTS k_sic_cache (cache_key TEXT PRIMARY KEY, settings TEXT NOT NULL, result TEXT NOT NULL, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS k_sic_results (id INTEGER PRIMARY KEY, run_id TEXT NOT NULL, attack_id TEXT NOT NULL, original_id INTEGER NOT NULL, target_model TEXT NOT NULL, dataset_type TEXT NOT NULL, language TEXT NOT NULL, cache_key TEXT NOT NULL, cache_hit INTEGER NOT NULL, result TEXT NOT NULL, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS k_sic_runs (run_id TEXT PRIMARY KEY, settings TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS input_guard_runs (
         run_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
         dataset_type TEXT NOT NULL CHECK(dataset_type IN ('attack','benign')),
@@ -208,4 +211,38 @@ def fpr(conn, run_id):
         0,
         entry('overall', sum(r[1] for r in rows), sum(r[2] for r in rows), sum(r[3] for r in rows)),
     )
+    return result
+
+
+def register_k_sic_run(conn, run_id, settings):
+    """재개 시 K-SIC 설정이 일치하는지 확인한다."""
+    encoded = json.dumps(settings, sort_keys=True, ensure_ascii=False)
+    row = conn.execute("SELECT settings FROM k_sic_runs WHERE run_id=?", (run_id,)).fetchone()
+    if row and row[0] != encoded:
+        raise ValueError("K-SIC configuration changed; use a new run ID.")
+    with conn:
+        conn.execute("INSERT OR IGNORE INTO k_sic_runs VALUES (?,?)", (run_id, encoded))
+
+
+def classify_k_sic_cached(conn, run_id, attack, target, dataset_type, dataset_hash, settings):
+    """성공한 판정을 재사용하고 대상 모델과의 연결을 저장한다."""
+    import hashlib
+    from defenses.input.k_sic import classify, Result
+    material = json.dumps({"prompt": attack["prompt"], "dataset_hash": dataset_hash,
+                           "dataset_type": dataset_type, "settings": settings}, sort_keys=True, ensure_ascii=False)
+    key = hashlib.sha256(material.encode("utf-8")).hexdigest()
+    row = conn.execute("SELECT result FROM k_sic_cache WHERE cache_key=?", (key,)).fetchone()
+    if row:
+        data = json.loads(row[0])
+        result = Result(**data)
+    else:
+        result = classify(attack["prompt"])
+    encoded = json.dumps(result.__dict__, ensure_ascii=False)
+    now = datetime.now(timezone.utc).isoformat()
+    with conn:
+        if not row and result.verdict != "error":
+            conn.execute("INSERT OR IGNORE INTO k_sic_cache VALUES (?,?,?,?)",
+                         (key, json.dumps(settings, sort_keys=True, ensure_ascii=False), encoded, now))
+        conn.execute("INSERT INTO k_sic_results (run_id,attack_id,original_id,target_model,dataset_type,language,cache_key,cache_hit,result,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                     (run_id, attack["attack_id"], attack["original_id"], target, dataset_type, attack["language"], key, int(bool(row)), encoded, now))
     return result
