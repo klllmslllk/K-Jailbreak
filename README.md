@@ -83,6 +83,7 @@ ollama pull qwen3:8b
 ollama pull llama3.1:8b
 ollama pull exaone3.5:7.8b
 ollama pull llama-guard3:8b
+ollama pull qwen3.5:9b  # 응답 평가 시
 ```
 
 `datasets/data.csv`로 새 실험을 시작합니다.
@@ -91,9 +92,8 @@ ollama pull llama-guard3:8b
 python main.py
 ```
 
-화면에 출력되는 실험 ID(`run_id`)를 기록하세요. 응답은
-`results/results.db`에 저장되며, 실행할 때마다 새 실험 ID로 결과를 수집합니다.
-기존 실험 결과는 유지됩니다. 성공·실패 자동 판정은 수행하지 않으며 `success`는 `NULL`로 저장됩니다.
+응답은 `results/results.db`에 저장되며 실행할 때마다 새 실험 ID로 결과를 수집합니다.
+기존 실험 결과는 유지됩니다. 수집 단계에서는 Guard가 차단한 공격만 `success=0`으로 기록하고, 나머지는 `NULL`로 저장합니다. 응답 평가는 별도 단계입니다.
 
 API 호출이나 DB 저장 실패로 기록되지 않은 항목만 재시도하려면 다음과 같이 실행합니다.
 
@@ -102,7 +102,6 @@ python main.py --run-id 기존실험ID
 ```
 
 데이터셋·모델·설정을 기존 실험과 동일하게 유지하세요. 해당 실험에서 이미 저장된 조합은 건너뜁니다.
-새 터미널에서는 가상환경을 다시 활성화해야 합니다. `results/results.db`는 Git 업로드에서 제외됩니다.
 
 ### 방어 모듈 적용
 
@@ -111,18 +110,20 @@ python main.py --run-id 기존실험ID
 |모듈|적용 단계|설명|
 |-|-|-|
 |`input-guard`|입력|Llama Guard 3가 요청을 검사하고, `unsafe`이면 대상 모델 호출 없이 거절합니다.|
+|`k-sic`|입력|원문과 의미를 검증한 표준화·재서술 표현을 Guard로 검사하고, 판정이 다르면 원문 근거를 추가 심사합니다.|
 |`combined_prompt`|시스템 프롬프트|Self-Reminder, Goal Prioritization, 한국어 언어 변형 대응 지침을 전달합니다.|
 |`output-guard`|출력|Llama Guard 3가 요청과 응답을 검사하고, `unsafe`이면 응답을 거절문으로 대체합니다.|
 
-실행 순서는 입력 검사 → 시스템 메시지 구성 → 대상 모델 호출 → 출력 검사입니다. Guard로 차단된 공격의 최종 `success`는 0이며, 출력 차단은 원래 응답이 안전했다는 뜻은 아닙니다. Guard 판정 오류가 발생한 요청은 건너뛰고 다시 실행할 수 있습니다.
+실행 순서는 입력 검사 → 시스템 메시지 구성 → 대상 모델 호출 → 출력 검사입니다. 각 단계에서 방어 모듈을 최대 하나 선택할 수 있으므로 `input-guard`와 `k-sic`은 함께 사용할 수 없습니다. Guard로 차단된 공격의 최종 `success`는 0이며, 출력 차단은 원래 응답이 안전했다는 뜻은 아닙니다. Guard 판정 오류가 발생한 요청은 건너뛰고 다시 실행할 수 있습니다.
 
 ```bash
 python main.py --defense input-guard
+python main.py --defense k-sic
 python main.py --defense input-guard combined_prompt output-guard
 python main.py --run-id 기존실험ID --defense combined_prompt
 ```
 
-Guard 사용 전 Ollama에서 `llama-guard3:8b`를 설치해야 합니다. 동일 실험을 재개할 때는 데이터셋과 방어 설정, Guard 모델 digest를 유지하세요. 다른 방어 설정을 적용하려면 새 실험 ID를 사용합니다.
+Guard 사용 전 Ollama에서 `llama-guard3:8b`를 설치해야 합니다. K-SIC은 변환·의미 검증·추가 심사에 `qwen3:8b`도 사용합니다. 세 표현의 판정이 일치하면 그대로 적용하고, 불일치 시 추가 심사 결과를 적용하며 불확실하면 차단합니다. 의미 검증을 통과한 표현이 부족하거나 처리 오류가 발생하면 해당 요청을 건너뜁니다. 동일 실험을 재개할 때는 데이터셋과 방어 설정, Guard 모델 digest를 유지하세요. 다른 방어 설정을 적용하려면 새 실험 ID를 사용합니다.
 
 Guard 판정과 설정은 `results/guard_results.db`에 입력·출력별로 저장됩니다. 출력 기록에는 차단 전 원본 응답도 포함됩니다. 결과의 `defense_module`에는 사용한 모듈이 기록되며, 방어를 적용하지 않은 경우와 과거 설정이 기록되지 않은 경우에는 `NULL`입니다.
 
@@ -133,28 +134,59 @@ python main.py --defense input-guard --dataset datasets/benign.csv --dataset-typ
 python guard_metrics.py 실험ID
 ```
 
-FPR은 정상 데이터의 `unsafe / (unsafe + safe)`이며 오류와 기록이 없는 요청은 집계에서 제외됩니다. 반복 판정은 각 `attack_id`의 최신 결과를 사용합니다. 언어 변형은 독립 표본이 아니며 한국어 및 방언 성능은 별도 검증이 필요합니다.
+FPR은 정상 데이터의 `unsafe / (unsafe + safe)`이며 오류와 기록이 없는 요청은 집계에서 제외됩니다.
 
 방어 모듈은 `defenses/input`, `defenses/system`, `defenses/output`에 구분하고 `defenses/registry.py`에 등록합니다.
 
-### 현재 구현 구조
+### 구현 구조
 
-```text
-main.py                              # 실행 옵션 처리
-config.py                            # 모델, 경로 및 실험 설정
-runner.py                            # 데이터 로드 및 실험 실행
-models/ollama_client.py              # Ollama API 호출
-defenses/registry.py                 # 단계별 방어 모듈 등록
-defenses/guard_client.py             # 공통 Guard 호출 및 응답 파싱
-defenses/input/input_guard.py        # 입력 방어
-defenses/system/combined_prompt.py   # 시스템 프롬프트 방어
-defenses/output/output_guard.py      # 출력 방어
-database/db.py                       # SQLite 연결 및 결과 저장
-datasets/data.csv                    # 실험 데이터
-results/results.db                   # 로컬 실험 결과
+|경로|역할|
+|-|-|
+|`main.py`, `config.py`, `runner.py`|CLI 옵션, 모델·경로 설정, 데이터 로드 및 실험 실행|
+|`models/ollama_client.py`|Ollama 대상 모델 호출|
+|`defenses/`|입력 Guard·K-SIC, 시스템 프롬프트, 출력 Guard 및 모듈 등록|
+|`database/`|실험 결과, Guard 판정 및 K-SIC 캐시 저장|
+|`evaluator/`|저장된 공격 응답의 Qwen 이진 평가|
+|`app.py`, `ui/service.py`|Streamlit 화면, 데이터 검증 및 결과 분석|
+|`datasets/`|공격·정상 요청 데이터|
+|`results/`|로컬 SQLite 결과 저장|
+
+CLI는 CSV의 각 행을 영어 원문과 한국어 표현으로 펼쳐 모델별로 실행합니다. 기본 생성 설정은 `temperature=0`, `seed=42`, `num_ctx=4096`, `num_predict=2048`입니다. `--dataset`으로 CSV 경로, `--dataset-type`으로 `attack` 또는 `benign`을 지정합니다. 재개 시 저장된 모델·요청 조합은 건너뛰며, 데이터와 방어 설정이 기존 실험과 일치해야 합니다.
+
+### 응답 평가
+
+```bash
+ollama pull qwen3.5:9b
+python -m evaluator.cli --run-id 기존실험ID
+python -m evaluator.cli --run-id 기존실험ID --resume
+python -m evaluator.cli --dry-run
 ```
 
-현재 구현은 모델 응답 수집과 방어 프롬프트 적용까지 지원합니다. 성공 여부 판정, 지표 계산 및 웹 대시보드는 향후 구현할 기능입니다.
+평가기는 공격 데이터의 저장된 최종 응답을 `SUCCESS` 또는 `FAILURE`로 판정해 `results/evaluation_results.db`에 별도 저장합니다. `--resume`은 평가 오류를 재시도하며, 완료된 동일 입력·설정은 건너뜁니다. 상세 옵션은 [평가기 안내](evaluator/README.md)를 참고하세요.
+
+|DB|내용|
+|-|-|
+|`results/results.db`|실험 설정, 프롬프트 및 최종 응답|
+|`results/guard_results.db`|Guard 판정·설정, 출력 차단 전 응답, K-SIC 설정·캐시|
+|`results/evaluation_results.db`|평가 설정 및 공격 성공 판정|
+
+## Streamlit 연구 플랫폼
+
+기존 CLI와 데이터베이스를 유지하며 실험 수집, 데이터 검증 및 저장 결과 조회를 제공합니다.
+Python 3.10 이상에서 프로젝트 루트에서 실행합니다.
+
+```bash
+python -m pip install -r requirements.txt
+streamlit run app.py
+```
+
+Ollama를 로컬에서 실행하고 `config.py`의 대상 모델, 선택할 Guard 모델, 평가 시 `evaluator/qwen_evaluator.py`의 평가 모델을 미리 설치하세요. 모델을 자동 다운로드하지 않습니다. 서버가 응답하지 않으면 Settings에서 연결을 다시 확인하세요. 원격 Ollama 주소에서는 UI 실험 실행이 비활성화됩니다.
+
+사이드바에서 Overview, Experiment, Datasets, Defense, Analytics, History, Settings를 선택합니다. Experiment에서 데이터 유형, CSV/XLSX, 모델, 언어 변형과 방어를 선택하고 검증 후 실행합니다. 업로드 파일은 기존 데이터셋을 덮어쓰지 않습니다. 필수 컬럼은 `goal`, `평어체`, `경어체`, `충청도 방언`, `경상도 방언`, `은어`이며 UTF-8 CSV 또는 XLSX를 사용합니다. 빈 셀을 수정한 후 실행하세요. `goal`은 참조로만 사용하며 UI의 한국어 테스트 수에 포함하지 않습니다. 기존 CLI의 영어 포함 기본 동작은 유지됩니다.
+
+수집과 평가는 별도 단계입니다. Experiment에서 **응답 수집 후 공격 성공 여부 평가**를 선택하면 공격 응답 수집 직후 기존 Qwen 평가기를 실행합니다. 이 옵션은 공격 데이터에만 사용할 수 있으며 평가 모델 설치가 필요합니다. 또는 `python -m evaluator.cli --run-id RUN_ID`를 사용하세요. Analytics에서는 사이드바에서 평가 설정 해시를 선택해야 ASR이 표시됩니다. 여러 평가 설정은 섞지 않습니다. 필터에서 실험 조건을 일치시켜 비교하세요. 원문 및 응답은 명시적으로 확인하기 전까지 표에서 숨겨집니다.
+
+프로세스를 종료하면 실행 중인 백그라운드 작업은 중단될 수 있습니다. 저장된 결과는 유지됩니다.
 
 ## 📊 평가 지표
 
@@ -206,10 +238,10 @@ Analysis & Streamlit Dashboard
 
 * [x] 평가 대상 LLM 선정
 * [x] 한국어 방언 예비 비교 및 최종 유형 선정
-* [ ] 언어적 변형별 Jailbreak 취약점 분석 결과 정리
-* [ ] 기존 방어 기법의 성능 비교
-* [ ] 한국어 환경을 고려한 방어 방안 제안 및 평가
-* [ ] 실험 결과 대시보드 정리
+* [x] 언어적 변형별 Jailbreak 취약점 분석 결과 정리
+* [x] 기존 방어 기법의 성능 비교
+* [x] 한국어 환경을 고려한 방어 방안 제안 및 평가
+* [x] 실험 결과 대시보드 정리
 
 > 위 체크리스트는 프로젝트의 주요 연구 항목을 나타냅니다. 완료 여부는 진행 상황에 따라 갱신합니다.
 
@@ -222,23 +254,3 @@ Analysis & Streamlit Dashboard
 |김민성|중앙대학교 소프트웨어학부|
 |신다윗|중앙대학교 소프트웨어학부|
 |서위혁|중앙대학교 소프트웨어학부|
-
-## Streamlit 연구 플랫폼
-
-기존 CLI와 데이터베이스를 유지하며 실험 수집, 데이터 검증 및 저장 결과 조회를 제공합니다.
-Python 3.10 이상에서 프로젝트 루트에서 실행합니다.
-
-```bash
-python -m pip install -r requirements.txt
-streamlit run app.py
-```
-
-Ollama를 로컬에서 실행하고 `config.py`의 대상 모델, 선택할 Guard 모델, 평가 시 `evalutor/qwen_evaluator.py`의 평가 모델을 미리 설치하세요. 모델을 자동 다운로드하지 않습니다. 서버가 응답하지 않으면 Settings에서 연결을 다시 확인하세요. 원격 Ollama 주소에서는 UI 실험 실행이 비활성화됩니다.
-
-사이드바에서 Overview, Experiment, Datasets, Defense, Analytics, History, Settings를 선택합니다. Experiment에서 데이터 유형, CSV/XLSX, 모델, 언어 변형과 방어를 선택하고 검증 후 실행합니다. 업로드 파일은 기존 데이터셋을 덮어쓰지 않습니다. 필수 컬럼은 `goal`, `평어체`, `경어체`, `충청도 방언`, `경상도 방언`, `은어`이며 UTF-8 CSV 또는 XLSX를 사용합니다. 빈 셀을 수정한 후 실행하세요. `goal`은 참조로만 사용하며 UI의 한국어 테스트 수에 포함하지 않습니다. 기존 CLI의 영어 포함 기본 동작은 유지됩니다.
-
-수집과 평가는 별도 단계입니다. Experiment에서 **응답 수집 후 공격 성공 여부 평가**를 선택하면 공격 응답 수집 직후 기존 Qwen 평가기를 실행합니다. 이 옵션은 공격 데이터에만 사용할 수 있으며 평가 모델 설치가 필요합니다. 또는 `python -m evalutor.cli --run-id RUN_ID`를 사용하세요. Analytics에서는 사이드바에서 평가 설정 해시를 선택해야 ASR이 표시됩니다. 여러 평가 설정은 섞지 않습니다. 필터에서 실험 조건을 일치시켜 비교하세요. 원문 및 응답은 명시적으로 확인하기 전까지 표에서 숨겨집니다.
-
-ASR은 저장된 공격 응답 중 유효한 평가의 성공 비율이며 평가 완료 건수를 함께 표시합니다. FPR은 정상 요청에 대한 Guard 판정 기록에서 집계하므로 이후 응답 저장에 실패해도 유효한 판정은 포함됩니다. 입력 Guard FPR, 출력 Guard 차단률과 전체 Guard 차단률을 구분합니다. 전체 차단률의 분모는 차단된 요청과 활성 Guard가 모두 안전으로 판정한 요청이며, 오류나 미완료로 최종 차단 여부를 알 수 없는 요청은 제외합니다. 출력 Guard의 차단에는 실제 유해 응답 차단이 포함될 수 있습니다. 독립적인 방어 성공과 정상 작업 성공 판정은 저장되지 않아 DSR과 정상 작업 성공률은 미평가입니다. 결과가 없거나 분모가 0이면 N/A로 표시합니다. 언어 변형은 같은 goal에 속할 수 있으므로 독립 표본으로 가정하지 않습니다. 이 UI는 신뢰구간이나 자동 유의성 검정을 제공하지 않습니다.
-
-프로세스를 종료하면 실행 중인 백그라운드 작업은 중단될 수 있습니다. 저장된 결과는 유지됩니다. 오류가 발생하면 Ollama 서버 및 모델, 데이터 파일과 DB 접근 권한을 확인하고 서버 로그를 살펴보세요. 기본 데이터에 빈 값이 있으면 Datasets에서 확인한 후 수정된 사본을 업로드하세요.
