@@ -16,7 +16,7 @@ import plotly.express as px
 import streamlit as st
 
 from config import BASE_DIR, CSV_PATH, DB_PATH, GUARD_DB_PATH, GUARD_MODEL, LANGUAGES, MODELS, OLLAMA_URL, OPTIONS
-from evalutor.qwen_evaluator import MODEL as JUDGE_MODEL
+from evaluator.qwen_evaluator import MODEL as JUDGE_MODEL
 from runner import run_experiment
 from ui.service import EVAL_PATH, VARIATIONS, attach_evaluations, evaluations, load_results, metric, ollama, validate
 
@@ -133,7 +133,7 @@ def run_job(job, paths, models, languages, defense, evaluate=False):
                 job.update(current=current, total=total, model=model, attack_id=attack_id, stage=stage, saved=saved, errors=errors)
             run_experiment(run_id, defense_module=defense, dataset_type=kind, csv_path=path, models=models, languages=languages, progress=progress, stop_event=job['stop_event'])
             if evaluate and kind == 'attack' and not job['stop_event'].is_set():
-                from evalutor.runner import run as run_evaluation
+                from evaluator.runner import run as run_evaluation
 
                 job.update(stage='공격 성공 여부 평가 중', current=0, total=0,
                            model=JUDGE_MODEL, attack_id='')
@@ -167,7 +167,7 @@ def run_job(job, paths, models, languages, defense, evaluate=False):
 def evaluate_job(job, run_id):
     """기존 평가기의 설정과 저장 방식을 그대로 사용한다."""
     try:
-        from evalutor.runner import run
+        from evaluator.runner import run
         counts = run(DB_PATH, EVAL_PATH, GUARD_DB_PATH, run_id=run_id, resume=True)
         job.update(status='완료', stage='평가 완료', saved=counts['completed'], errors=counts['failed'])
     except Exception:
